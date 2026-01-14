@@ -1,0 +1,52 @@
+{
+  "name": "mitre-attack-mcp",
+  "version": "1.0.0",
+  "description": "MCP server for querying MITRE ATT&CK framework and generating Navigator layers",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "mitre-attack-mcp": "dist/index.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MHaggis/mitre-attack-mcp.git"
+  },
+  "homepage": "https://github.com/MHaggis/mitre-attack-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/MHaggis/mitre-attack-mcp/issues"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "tsc --watch",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "mcp",
+    "mitre",
+    "attack",
+    "att&ck",
+    "security",
+    "threat-intelligence",
+    "navigator",
+    "coverage",
+    "gap-analysis"
+  ],
+  "author": "Michael Haag",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "better-sqlite3": "^11.0.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.11",
+    "@types/node": "^20.0.0",
+    "typescript": "^5.4.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "files": [
+    "dist"
+  ]
+}

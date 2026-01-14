@@ -1,0 +1,28 @@
+# Node.js
+node_modules/
+dist/
+
+# Generated data files
+*.sqlite
+attack.sqlite
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+npm-debug.log*
+
+# Environment
+.env
+.env.local
+
+# Test coverage
+coverage/
