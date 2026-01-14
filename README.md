@@ -272,7 +272,7 @@ The ATT&CK index is stored at `~/.cache/mitre-attack-mcp/attack.sqlite`.
 - Caches for 7 days
 - Use `rebuild_index()` to force refresh
 
-## Stats (Enterprise ATT&CK v16)
+## Stats (Enterprise ATT&CK v18)
 
 | Type | Count |
 |------|-------|
