@@ -249,7 +249,7 @@ The layer JSON is compatible with [ATT&CK Navigator](https://mitre-attack.github
 ```json
 {
   "name": "My Detection Coverage",
-  "versions": { "attack": "16", "navigator": "5.1.0", "layer": "4.5" },
+  "versions": { "attack": "18", "navigator": "5.1.0", "layer": "4.5" },
   "domain": "enterprise-attack",
   "techniques": [
     { "techniqueID": "T1059.001", "score": 100, "color": "#31a354", "comment": "Covered" },

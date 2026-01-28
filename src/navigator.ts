@@ -12,7 +12,7 @@ const COLORS = {
 // Create base layer structure
 function createBaseLayer(options: LayerOptions): NavigatorLayer {
   const domain = options.domain || getMetadata('attack_domain') || 'enterprise-attack';
-  const version = getMetadata('attack_version') || '16';
+  const version = getMetadata('attack_version') || '18';
   
   return {
     name: options.name,

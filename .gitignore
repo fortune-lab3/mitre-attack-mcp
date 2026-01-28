@@ -26,3 +26,7 @@ npm-debug.log*
 
 # Test coverage
 coverage/
+
+# Example/test layer files
+*_layer.json
+*.code-workspace
