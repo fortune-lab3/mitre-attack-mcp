@@ -40,7 +40,7 @@ function getParentId(id: string): string | null {
   return id.split('.')[0];
 }
 
-// Tactic shortname order in the matrix (ATT&CK v19+ - Defense Evasion split into Stealth + Defense Impairment)
+// Tactic shortname order in the matrix (ATT&CK v19 - Defense Evasion split into Stealth + Defense Impairment)
 const TACTIC_ORDER: Record<string, number> = {
   'reconnaissance': 1,
   'resource-development': 2,
@@ -57,8 +57,6 @@ const TACTIC_ORDER: Record<string, number> = {
   'command-and-control': 13,
   'exfiltration': 14,
   'impact': 15,
-  // Pre-v19 fallback (kept so old cached bundles still order correctly)
-  'defense-evasion': 7,
 };
 
 export interface ParseResult {
@@ -87,7 +85,6 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
   // Maps for relationship resolution
   const stixIdToAttackId = new Map<string, string>();
   const tacticNameToId = new Map<string, string>();
-  const dataSourceStixToId = new Map<string, string>();
   const dataComponentStixToId = new Map<string, string>();
   // v19+ detection model chain: strategy --analytic_refs--> analytic --log_source_refs--> data component
   const detectionStrategyAnalytics = new Map<string, string[]>();
@@ -250,7 +247,6 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
         };
         
         insertDataSource(ds);
-        dataSourceStixToId.set(obj.id, attackId);
         data_sources++;
         break;
       }
@@ -314,29 +310,21 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
         break;
         
       case 'detects': {
+        // v19: detection-strategy --detects--> technique
+        // Walk strategy -> analytic_refs -> data_component_refs to attribute components
         const sourceRef = obj.source_ref || '';
         if (!targetId?.startsWith('T')) break;
+        if (!sourceRef.startsWith('x-mitre-detection-strategy--')) break;
 
-        // v19+: detection-strategy --detects--> technique
-        // Walk strategy -> analytic_refs -> data_component_refs to attribute components
-        if (sourceRef.startsWith('x-mitre-detection-strategy--')) {
-          const analyticRefs = detectionStrategyAnalytics.get(sourceRef) || [];
-          for (const analyticStixId of analyticRefs) {
-            const dcRefs = analyticDataComponents.get(analyticStixId) || [];
-            for (const dcStixId of dcRefs) {
-              const componentId = dataComponentStixToId.get(dcStixId);
-              if (componentId) {
-                insertTechniqueDataComponent(targetId, componentId);
-                relationships++;
-              }
+        const analyticRefs = detectionStrategyAnalytics.get(sourceRef) || [];
+        for (const analyticStixId of analyticRefs) {
+          const dcRefs = analyticDataComponents.get(analyticStixId) || [];
+          for (const dcStixId of dcRefs) {
+            const componentId = dataComponentStixToId.get(dcStixId);
+            if (componentId) {
+              insertTechniqueDataComponent(targetId, componentId);
+              relationships++;
             }
-          }
-        } else {
-          // Pre-v19: data-component --detects--> technique (kept for older bundles)
-          const componentId = dataComponentStixToId.get(sourceRef);
-          if (componentId) {
-            insertTechniqueDataComponent(targetId, componentId);
-            relationships++;
           }
         }
         break;
@@ -356,37 +344,19 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
     }
   }
   
-  // Insert data components with resolved parent IDs
+  // Insert data components. v19 makes them top-level (no parent data-source link),
+  // so we just persist their identifying fields and reuse them via the strategy/analytic chain.
   for (const obj of bundle.objects) {
     if (obj.type !== 'x-mitre-data-component') continue;
-    
+
     const dcId = getAttackId(obj) || obj.id;
-    let parentDsId = '';
-    
-    // Try x_mitre_data_source_ref property first (direct STIX reference)
-    if (obj.x_mitre_data_source_ref) {
-      parentDsId = dataSourceStixToId.get(obj.x_mitre_data_source_ref) || '';
-    }
-    
-    // Fallback: try to match by name pattern "DataSource: Component"
-    if (!parentDsId && obj.name?.includes(':')) {
-      const dsName = obj.name.split(':')[0].trim();
-      for (const dsObj of bundle.objects) {
-        if (dsObj.type === 'x-mitre-data-source' && dsObj.name === dsName) {
-          parentDsId = dataSourceStixToId.get(dsObj.id) || '';
-          break;
-        }
-      }
-    }
-    
     const dc: DataComponent = {
       id: dcId,
       stix_id: obj.id,
       name: obj.name || '',
       description: obj.description || '',
-      data_source_id: parentDsId,
+      data_source_id: '',
     };
-    
     insertDataComponent(dc);
   }
   
