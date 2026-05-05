@@ -122,6 +122,10 @@ export interface StixObject {
   x_mitre_domains?: string[];
   x_mitre_collection_layers?: string[];
   x_mitre_data_source_ref?: string;
+  x_mitre_version?: string;
+  // v19+ detection model
+  x_mitre_analytic_refs?: string[];
+  x_mitre_log_source_references?: Array<{ x_mitre_data_component_ref?: string; name?: string; channel?: string }>;
 }
 
 export interface ExternalReference {

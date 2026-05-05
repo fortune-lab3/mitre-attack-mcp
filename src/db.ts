@@ -648,9 +648,19 @@ export function getMitigationsForTechnique(techniqueId: string): Mitigation[] {
 
 export function getDataSourcesForTechnique(techniqueId: string): DataSource[] {
   const database = initDb();
+  // v19 dropped the data-component → data-source linkage in STIX. Return the parent
+  // data source when present (pre-v19 bundles), otherwise surface the data component
+  // itself as a "data source"-shaped result so downstream consumers keep working.
   const rows = database.prepare(`
-    SELECT DISTINCT ds.* FROM data_sources ds
-    JOIN data_components dc ON ds.id = dc.data_source_id
+    SELECT DISTINCT
+      COALESCE(NULLIF(ds.id, ''), dc.id)              AS id,
+      COALESCE(NULLIF(ds.stix_id, ''), dc.stix_id)    AS stix_id,
+      COALESCE(NULLIF(ds.name, ''), dc.name)          AS name,
+      COALESCE(NULLIF(ds.description, ''), dc.description) AS description,
+      COALESCE(ds.platforms, '[]')                    AS platforms,
+      COALESCE(ds.url, '')                            AS url
+    FROM data_components dc
+    LEFT JOIN data_sources ds ON dc.data_source_id = ds.id AND dc.data_source_id != ''
     JOIN technique_data_components tdc ON dc.id = tdc.data_component_id
     WHERE tdc.technique_id = ?
   `).all(techniqueId) as Record<string, unknown>[];

@@ -35,7 +35,7 @@ import {
   getCommonGroups,
 } from './db.js';
 
-import { parseAndIndexBundle, needsIndexing } from './parser.js';
+import { parseAndIndexBundle, needsIndexing, needsUpgrade } from './parser.js';
 
 import {
   generateLayer,
@@ -54,10 +54,17 @@ const ATTACK_DOMAIN = process.env.ATTACK_DOMAIN || 'enterprise-attack';
 // Auto-index on startup
 async function autoIndex(): Promise<void> {
   initDb();
-  
-  if (needsIndexing()) {
-    console.error(`[mitre-attack-mcp] Auto-indexing ${ATTACK_DOMAIN}...`);
-    const result = await parseAndIndexBundle(ATTACK_DOMAIN);
+
+  const empty = needsIndexing();
+  const stale = !empty && needsUpgrade();
+
+  if (empty || stale) {
+    if (stale) {
+      console.error('[mitre-attack-mcp] Pre-v19 index detected — rebuilding for v19 (Stealth + Defense Impairment split)...');
+    } else {
+      console.error(`[mitre-attack-mcp] Auto-indexing ${ATTACK_DOMAIN}...`);
+    }
+    const result = await parseAndIndexBundle(ATTACK_DOMAIN, stale);
     console.error(`[mitre-attack-mcp] Indexed ${result.techniques} techniques, ${result.groups} groups, ${result.software} software`);
   }
 }

@@ -249,7 +249,7 @@ The layer JSON is compatible with [ATT&CK Navigator](https://mitre-attack.github
 ```json
 {
   "name": "My Detection Coverage",
-  "versions": { "attack": "18", "navigator": "5.1.0", "layer": "4.5" },
+  "versions": { "attack": "19", "navigator": "5.1.0", "layer": "4.5" },
   "domain": "enterprise-attack",
   "techniques": [
     { "techniqueID": "T1059.001", "score": 100, "color": "#31a354", "comment": "Covered" },
@@ -272,17 +272,20 @@ The ATT&CK index is stored at `~/.cache/mitre-attack-mcp/attack.sqlite`.
 - Caches for 7 days
 - Use `rebuild_index()` to force refresh
 
-## Stats (Enterprise ATT&CK v18)
+## Stats (Enterprise ATT&CK v19)
 
 | Type | Count |
 |------|-------|
-| Techniques | ~200 |
-| Sub-techniques | ~450 |
-| Tactics | 14 |
-| Groups | ~140 |
-| Software | ~700 |
-| Mitigations | ~280 |
-| Data Sources | ~40 |
+| Techniques | 222 |
+| Sub-techniques | 475 |
+| Tactics | 15 |
+| Groups | 174 |
+| Software | 821 |
+| Campaigns | 56 |
+| Mitigations | 44 |
+| Data Components | 106 |
+
+**v19 changes:** Defense Evasion has been split into two tactics — `Stealth` (TA0005) and `Defense Impairment` (TA0112). The MCP auto-detects pre-v19 indexes and rebuilds on next start.
 
 ## Development
 

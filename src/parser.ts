@@ -40,7 +40,7 @@ function getParentId(id: string): string | null {
   return id.split('.')[0];
 }
 
-// Tactic shortname order in the matrix
+// Tactic shortname order in the matrix (ATT&CK v19+ - Defense Evasion split into Stealth + Defense Impairment)
 const TACTIC_ORDER: Record<string, number> = {
   'reconnaissance': 1,
   'resource-development': 2,
@@ -48,14 +48,17 @@ const TACTIC_ORDER: Record<string, number> = {
   'execution': 4,
   'persistence': 5,
   'privilege-escalation': 6,
+  'stealth': 7,
+  'defense-impairment': 8,
+  'credential-access': 9,
+  'discovery': 10,
+  'lateral-movement': 11,
+  'collection': 12,
+  'command-and-control': 13,
+  'exfiltration': 14,
+  'impact': 15,
+  // Pre-v19 fallback (kept so old cached bundles still order correctly)
   'defense-evasion': 7,
-  'credential-access': 8,
-  'discovery': 9,
-  'lateral-movement': 10,
-  'collection': 11,
-  'command-and-control': 12,
-  'exfiltration': 13,
-  'impact': 14,
 };
 
 export interface ParseResult {
@@ -86,6 +89,9 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
   const tacticNameToId = new Map<string, string>();
   const dataSourceStixToId = new Map<string, string>();
   const dataComponentStixToId = new Map<string, string>();
+  // v19+ detection model chain: strategy --analytic_refs--> analytic --log_source_refs--> data component
+  const detectionStrategyAnalytics = new Map<string, string[]>();
+  const analyticDataComponents = new Map<string, string[]>();
   
   let techniques = 0;
   let tactics = 0;
@@ -252,27 +258,27 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
       case 'x-mitre-data-component': {
         // Data components reference their parent data source
         const dcId = getAttackId(obj) || obj.id;
-        
-        // Find parent data source from the name or x_mitre_data_source_ref
-        let parentDsId: string | null = null;
-        
-        // Try to find data source reference in description or other fields
-        // Data components typically have a naming convention like "Process: Process Creation"
-        if (obj.name && obj.name.includes(':')) {
-          const dsName = obj.name.split(':')[0].trim();
-          // We'll resolve this after data sources are indexed
-        }
-        
-        const dc: DataComponent = {
-          id: dcId,
-          stix_id: obj.id,
-          name: obj.name || '',
-          description: obj.description || '',
-          data_source_id: parentDsId || '',
-        };
-        
         dataComponentStixToId.set(obj.id, dcId);
-        // Will insert after resolving parent
+        // Inserted in the resolution pass below (parent data source resolved there)
+        break;
+      }
+
+      case 'x-mitre-detection-strategy': {
+        // v19: detection strategies bridge techniques to analytics
+        if (obj.x_mitre_analytic_refs?.length) {
+          detectionStrategyAnalytics.set(obj.id, obj.x_mitre_analytic_refs);
+        }
+        break;
+      }
+
+      case 'x-mitre-analytic': {
+        // v19: analytics expose the data components they consume
+        if (obj.x_mitre_log_source_references?.length) {
+          const dcRefs = obj.x_mitre_log_source_references
+            .map(ref => ref.x_mitre_data_component_ref)
+            .filter((r): r is string => !!r);
+          if (dcRefs.length) analyticDataComponents.set(obj.id, dcRefs);
+        }
         break;
       }
     }
@@ -307,14 +313,34 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
         }
         break;
         
-      case 'detects':
-        // Data component detects Technique
-        const componentId = dataComponentStixToId.get(obj.source_ref || '');
-        if (componentId && targetId?.startsWith('T')) {
-          insertTechniqueDataComponent(targetId, componentId);
-          relationships++;
+      case 'detects': {
+        const sourceRef = obj.source_ref || '';
+        if (!targetId?.startsWith('T')) break;
+
+        // v19+: detection-strategy --detects--> technique
+        // Walk strategy -> analytic_refs -> data_component_refs to attribute components
+        if (sourceRef.startsWith('x-mitre-detection-strategy--')) {
+          const analyticRefs = detectionStrategyAnalytics.get(sourceRef) || [];
+          for (const analyticStixId of analyticRefs) {
+            const dcRefs = analyticDataComponents.get(analyticStixId) || [];
+            for (const dcStixId of dcRefs) {
+              const componentId = dataComponentStixToId.get(dcStixId);
+              if (componentId) {
+                insertTechniqueDataComponent(targetId, componentId);
+                relationships++;
+              }
+            }
+          }
+        } else {
+          // Pre-v19: data-component --detects--> technique (kept for older bundles)
+          const componentId = dataComponentStixToId.get(sourceRef);
+          if (componentId) {
+            insertTechniqueDataComponent(targetId, componentId);
+            relationships++;
+          }
         }
         break;
+      }
     }
   }
   
@@ -380,4 +406,16 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
 
 export function needsIndexing(): boolean {
   return getTechniqueCount() === 0;
+}
+
+// v19 split Defense Evasion into Stealth + Defense Impairment.
+// If a previously-indexed DB lacks those tactic shortnames, force a rebuild.
+export function needsUpgrade(): boolean {
+  const db = initDb();
+  const tacticCount = (db.prepare('SELECT COUNT(*) as c FROM tactics').get() as { c: number }).c;
+  if (tacticCount === 0) return false; // empty DB — handled by needsIndexing()
+  const v19Tactics = db.prepare(
+    "SELECT COUNT(*) as c FROM tactics WHERE shortname IN ('stealth', 'defense-impairment')"
+  ).get() as { c: number };
+  return v19Tactics.c === 0;
 }
