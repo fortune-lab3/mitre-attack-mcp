@@ -122,6 +122,11 @@ export interface StixObject {
   x_mitre_domains?: string[];
   x_mitre_collection_layers?: string[];
   x_mitre_data_source_ref?: string;
+  tactic_refs?: string[];
+  x_mitre_version?: string;
+  // v19+ detection model
+  x_mitre_analytic_refs?: string[];
+  x_mitre_log_source_references?: Array<{ x_mitre_data_component_ref?: string; name?: string; channel?: string }>;
 }
 
 export interface ExternalReference {
@@ -207,6 +212,7 @@ export interface AttackStats {
   groups: number;
   software: number;
   mitigations: number;
+  data_components: number;
   data_sources: number;
   by_tactic: Record<string, number>;
   by_platform: Record<string, number>;

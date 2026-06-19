@@ -648,9 +648,14 @@ export function getMitigationsForTechnique(techniqueId: string): Mitigation[] {
 
 export function getDataSourcesForTechnique(techniqueId: string): DataSource[] {
   const database = initDb();
+  // v19 made data components top-level (DCxxxx external IDs) and dropped the
+  // component -> data-source linkage in STIX. Surface the data component itself
+  // as the "data source" answer.
   const rows = database.prepare(`
-    SELECT DISTINCT ds.* FROM data_sources ds
-    JOIN data_components dc ON ds.id = dc.data_source_id
+    SELECT DISTINCT dc.id, dc.stix_id, dc.name, dc.description,
+                    '[]' AS platforms,
+                    ''   AS url
+    FROM data_components dc
     JOIN technique_data_components tdc ON dc.id = tdc.data_component_id
     WHERE tdc.technique_id = ?
   `).all(techniqueId) as Record<string, unknown>[];
@@ -676,7 +681,7 @@ export function getStats(): AttackStats {
   const groups = (database.prepare('SELECT COUNT(*) as count FROM groups WHERE deprecated = 0 AND revoked = 0').get() as { count: number }).count;
   const software = (database.prepare('SELECT COUNT(*) as count FROM software WHERE deprecated = 0 AND revoked = 0').get() as { count: number }).count;
   const mitigations = (database.prepare('SELECT COUNT(*) as count FROM mitigations WHERE deprecated = 0').get() as { count: number }).count;
-  const data_sources = (database.prepare('SELECT COUNT(*) as count FROM data_sources').get() as { count: number }).count;
+  const data_components = (database.prepare('SELECT COUNT(*) as count FROM data_components').get() as { count: number }).count;
   
   // By tactic
   const tacticRows = database.prepare(`
@@ -715,7 +720,8 @@ export function getStats(): AttackStats {
     groups,
     software,
     mitigations,
-    data_sources,
+    data_components,
+    data_sources: data_components,
     by_tactic,
     by_platform,
   };

@@ -91,14 +91,18 @@ export async function getStixBundle(domain: string, forceRefresh: boolean = fals
 export function getAttackVersion(bundle: StixBundle): string {
   // Find the x-mitre-collection object which contains version info
   const collection = bundle.objects.find(o => o.type === 'x-mitre-collection');
-  if (collection && collection.external_references) {
-    const ref = collection.external_references.find(r => r.source_name === 'mitre-attack');
-    if (ref?.external_id) {
-      return ref.external_id;
+  if (collection) {
+    if (collection.external_references) {
+      const ref = collection.external_references.find(r => r.source_name === 'mitre-attack');
+      if (ref?.external_id) {
+        return ref.external_id;
+      }
+    }
+    // v19+ collection objects expose x_mitre_version (e.g. "19.0") directly
+    if (collection.x_mitre_version) {
+      const v = String(collection.x_mitre_version);
+      return v.endsWith('.0') ? v.slice(0, -2) : v;
     }
   }
-  
-  // Fallback: extract from bundle id or return unknown
-  // Bundle IDs look like: bundle--xxxxx
   return 'unknown';
 }

@@ -16,6 +16,7 @@ import {
   insertTechniqueMitigation,
   insertTechniqueDataComponent,
   getTechniqueCount,
+  getMetadata,
   populateDenormalizedTables,
 } from './db.js';
 import { getStixBundle, getAttackVersion } from './loader.js';
@@ -40,7 +41,7 @@ function getParentId(id: string): string | null {
   return id.split('.')[0];
 }
 
-// Tactic shortname order in the matrix
+// Tactic shortname order in the matrix (ATT&CK v19 - Defense Evasion split into Stealth + Defense Impairment)
 const TACTIC_ORDER: Record<string, number> = {
   'reconnaissance': 1,
   'resource-development': 2,
@@ -48,15 +49,43 @@ const TACTIC_ORDER: Record<string, number> = {
   'execution': 4,
   'persistence': 5,
   'privilege-escalation': 6,
-  'defense-evasion': 7,
-  'credential-access': 8,
-  'discovery': 9,
-  'lateral-movement': 10,
-  'collection': 11,
-  'command-and-control': 12,
-  'exfiltration': 13,
-  'impact': 14,
+  'stealth': 7,
+  'defense-impairment': 8,
+  'credential-access': 9,
+  'discovery': 10,
+  'lateral-movement': 11,
+  'collection': 12,
+  'command-and-control': 13,
+  'exfiltration': 14,
+  'impact': 15,
 };
+
+function getTacticOrder(bundle: StixBundle): Map<string, number> {
+  const order = new Map<string, number>();
+
+  for (const matrix of bundle.objects) {
+    if (matrix.type !== 'x-mitre-matrix' || !matrix.tactic_refs?.length) continue;
+
+    matrix.tactic_refs.forEach((tacticRef, index) => {
+      if (!order.has(tacticRef)) {
+        order.set(tacticRef, index + 1);
+      }
+    });
+  }
+
+  return order;
+}
+
+function getMajorVersion(version: string | null): number | null {
+  if (!version) return null;
+
+  const matches = version.match(/\d+(?:\.\d+)?/g);
+  const lastVersionNumber = matches?.[matches.length - 1];
+  if (!lastVersionNumber) return null;
+
+  const major = Number.parseInt(lastVersionNumber.split('.')[0], 10);
+  return Number.isNaN(major) ? null : major;
+}
 
 export interface ParseResult {
   techniques: number;
@@ -64,6 +93,7 @@ export interface ParseResult {
   groups: number;
   software: number;
   mitigations: number;
+  data_components: number;
   data_sources: number;
   relationships: number;
 }
@@ -71,6 +101,7 @@ export interface ParseResult {
 export async function parseAndIndexBundle(domain: string = 'enterprise-attack', forceRefresh: boolean = false): Promise<ParseResult> {
   const bundle = await getStixBundle(domain, forceRefresh);
   const version = getAttackVersion(bundle);
+  const tacticOrder = getTacticOrder(bundle);
   
   // Clear and reinitialize DB
   recreateDb();
@@ -84,14 +115,17 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
   // Maps for relationship resolution
   const stixIdToAttackId = new Map<string, string>();
   const tacticNameToId = new Map<string, string>();
-  const dataSourceStixToId = new Map<string, string>();
   const dataComponentStixToId = new Map<string, string>();
+  // v19+ detection model chain: strategy --analytic_refs--> analytic --log_source_refs--> data component
+  const detectionStrategyAnalytics = new Map<string, string[]>();
+  const analyticDataComponents = new Map<string, string[]>();
   
   let techniques = 0;
   let tactics = 0;
   let groups = 0;
   let software = 0;
   let mitigations = 0;
+  let data_components = 0;
   let data_sources = 0;
   let relationships = 0;
   
@@ -153,7 +187,7 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
           shortname,
           description: obj.description || '',
           url: getAttackUrl(obj),
-          order: TACTIC_ORDER[shortname] || 99,
+          order: tacticOrder.get(obj.id) ?? TACTIC_ORDER[shortname] ?? 99,
         };
         
         insertTactic(tactic);
@@ -244,7 +278,6 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
         };
         
         insertDataSource(ds);
-        dataSourceStixToId.set(obj.id, attackId);
         data_sources++;
         break;
       }
@@ -252,27 +285,27 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
       case 'x-mitre-data-component': {
         // Data components reference their parent data source
         const dcId = getAttackId(obj) || obj.id;
-        
-        // Find parent data source from the name or x_mitre_data_source_ref
-        let parentDsId: string | null = null;
-        
-        // Try to find data source reference in description or other fields
-        // Data components typically have a naming convention like "Process: Process Creation"
-        if (obj.name && obj.name.includes(':')) {
-          const dsName = obj.name.split(':')[0].trim();
-          // We'll resolve this after data sources are indexed
-        }
-        
-        const dc: DataComponent = {
-          id: dcId,
-          stix_id: obj.id,
-          name: obj.name || '',
-          description: obj.description || '',
-          data_source_id: parentDsId || '',
-        };
-        
         dataComponentStixToId.set(obj.id, dcId);
-        // Will insert after resolving parent
+        // Inserted in the resolution pass below (parent data source resolved there)
+        break;
+      }
+
+      case 'x-mitre-detection-strategy': {
+        // v19: detection strategies bridge techniques to analytics
+        if (obj.x_mitre_analytic_refs?.length) {
+          detectionStrategyAnalytics.set(obj.id, obj.x_mitre_analytic_refs);
+        }
+        break;
+      }
+
+      case 'x-mitre-analytic': {
+        // v19: analytics expose the data components they consume
+        if (obj.x_mitre_log_source_references?.length) {
+          const dcRefs = obj.x_mitre_log_source_references
+            .map(ref => ref.x_mitre_data_component_ref)
+            .filter((r): r is string => !!r);
+          if (dcRefs.length) analyticDataComponents.set(obj.id, dcRefs);
+        }
         break;
       }
     }
@@ -307,14 +340,26 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
         }
         break;
         
-      case 'detects':
-        // Data component detects Technique
-        const componentId = dataComponentStixToId.get(obj.source_ref || '');
-        if (componentId && targetId?.startsWith('T')) {
-          insertTechniqueDataComponent(targetId, componentId);
-          relationships++;
+      case 'detects': {
+        // v19: detection-strategy --detects--> technique
+        // Walk strategy -> analytic_refs -> data_component_refs to attribute components
+        const sourceRef = obj.source_ref || '';
+        if (!targetId?.startsWith('T')) break;
+        if (!sourceRef.startsWith('x-mitre-detection-strategy--')) break;
+
+        const analyticRefs = detectionStrategyAnalytics.get(sourceRef) || [];
+        for (const analyticStixId of analyticRefs) {
+          const dcRefs = analyticDataComponents.get(analyticStixId) || [];
+          for (const dcStixId of dcRefs) {
+            const componentId = dataComponentStixToId.get(dcStixId);
+            if (componentId) {
+              insertTechniqueDataComponent(targetId, componentId);
+              relationships++;
+            }
+          }
         }
         break;
+      }
     }
   }
   
@@ -330,38 +375,21 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
     }
   }
   
-  // Insert data components with resolved parent IDs
+  // Insert data components. v19 makes them top-level (no parent data-source link),
+  // so we just persist their identifying fields and reuse them via the strategy/analytic chain.
   for (const obj of bundle.objects) {
     if (obj.type !== 'x-mitre-data-component') continue;
-    
+
     const dcId = getAttackId(obj) || obj.id;
-    let parentDsId = '';
-    
-    // Try x_mitre_data_source_ref property first (direct STIX reference)
-    if (obj.x_mitre_data_source_ref) {
-      parentDsId = dataSourceStixToId.get(obj.x_mitre_data_source_ref) || '';
-    }
-    
-    // Fallback: try to match by name pattern "DataSource: Component"
-    if (!parentDsId && obj.name?.includes(':')) {
-      const dsName = obj.name.split(':')[0].trim();
-      for (const dsObj of bundle.objects) {
-        if (dsObj.type === 'x-mitre-data-source' && dsObj.name === dsName) {
-          parentDsId = dataSourceStixToId.get(dsObj.id) || '';
-          break;
-        }
-      }
-    }
-    
     const dc: DataComponent = {
       id: dcId,
       stix_id: obj.id,
       name: obj.name || '',
       description: obj.description || '',
-      data_source_id: parentDsId,
+      data_source_id: '',
     };
-    
     insertDataComponent(dc);
+    data_components++;
   }
   
   // Build denormalized lookup tables for fast queries
@@ -373,6 +401,7 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
     groups,
     software,
     mitigations,
+    data_components,
     data_sources,
     relationships,
   };
@@ -380,4 +409,26 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
 
 export function needsIndexing(): boolean {
   return getTechniqueCount() === 0;
+}
+
+// v19 split Enterprise Defense Evasion into Stealth + Defense Impairment.
+// Prefer version metadata; fall back to that enterprise split only for older/unknown indexes.
+export function needsUpgrade(domain: string = 'enterprise-attack'): boolean {
+  const db = initDb();
+  const tacticCount = (db.prepare('SELECT COUNT(*) as c FROM tactics').get() as { c: number }).c;
+  if (tacticCount === 0) return false; // empty DB — handled by needsIndexing()
+
+  const majorVersion = getMajorVersion(getMetadata('attack_version'));
+  if (majorVersion !== null) {
+    return majorVersion < 19;
+  }
+
+  if (domain !== 'enterprise-attack') {
+    return false;
+  }
+
+  const v19Tactics = db.prepare(
+    "SELECT COUNT(*) as c FROM tactics WHERE shortname IN ('stealth', 'defense-impairment')"
+  ).get() as { c: number };
+  return v19Tactics.c === 0;
 }
