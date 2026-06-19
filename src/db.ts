@@ -681,7 +681,7 @@ export function getStats(): AttackStats {
   const groups = (database.prepare('SELECT COUNT(*) as count FROM groups WHERE deprecated = 0 AND revoked = 0').get() as { count: number }).count;
   const software = (database.prepare('SELECT COUNT(*) as count FROM software WHERE deprecated = 0 AND revoked = 0').get() as { count: number }).count;
   const mitigations = (database.prepare('SELECT COUNT(*) as count FROM mitigations WHERE deprecated = 0').get() as { count: number }).count;
-  const data_sources = (database.prepare('SELECT COUNT(*) as count FROM data_sources').get() as { count: number }).count;
+  const data_components = (database.prepare('SELECT COUNT(*) as count FROM data_components').get() as { count: number }).count;
   
   // By tactic
   const tacticRows = database.prepare(`
@@ -720,7 +720,8 @@ export function getStats(): AttackStats {
     groups,
     software,
     mitigations,
-    data_sources,
+    data_components,
+    data_sources: data_components,
     by_tactic,
     by_platform,
   };

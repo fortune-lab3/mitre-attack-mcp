@@ -2,10 +2,6 @@
 // Smoke test: full index + a representative slice of MCP-backed queries.
 // Run with: node scripts/smoke-test.mjs
 
-import { existsSync, unlinkSync } from 'fs';
-import { join } from 'path';
-import { homedir } from 'os';
-
 import { parseAndIndexBundle, needsIndexing, needsUpgrade } from '../dist/parser.js';
 import {
   initDb, recreateDb, getDbPath, getMetadata,
@@ -25,14 +21,15 @@ const fail = (msg) => { console.error('FAIL:', msg); process.exitCode = 1; };
 const pass = (msg) => console.log('  ok  -', msg);
 
 function assert(cond, msg) { cond ? pass(msg) : fail(msg); }
+function isV19(version) { return /^19(?:\.\d+)?$/.test(version); }
 
 console.log('--- mitre-attack-mcp smoke test ---');
 
-// Force fresh build using the cached v19 STIX bundle
+// Force fresh build using the live/cached v19.x STIX bundle.
 recreateDb();
 initDb();
 
-console.log('\n[1] Indexing v19 bundle from cache…');
+console.log('\n[1] Indexing v19.x bundle from cache/network...');
 const t0 = Date.now();
 const result = await parseAndIndexBundle('enterprise-attack', false);
 const elapsed = Date.now() - t0;
@@ -43,16 +40,18 @@ console.log('\n[2] Metadata + version detection');
 const version = getMetadata('attack_version');
 const domain = getMetadata('attack_domain');
 console.log(`    version=${version}  domain=${domain}`);
-assert(version === '19', `attack_version metadata = "19" (got "${version}")`);
+assert(isV19(version), `attack_version metadata is v19.x (got "${version}")`);
 assert(domain === 'enterprise-attack', `attack_domain metadata = "enterprise-attack"`);
 
 console.log('\n[3] Stats overview');
 const stats = getStats();
-console.log(`    techniques=${stats.techniques} subtechniques=${stats.subtechniques} tactics=${stats.tactics} groups=${stats.groups} software=${stats.software} mitigations=${stats.mitigations}`);
+console.log(`    techniques=${stats.techniques} subtechniques=${stats.subtechniques} tactics=${stats.tactics} groups=${stats.groups} software=${stats.software} mitigations=${stats.mitigations} data_components=${stats.data_components}`);
 assert(stats.tactics === 15, 'tactics count = 15 (v19)');
 assert(stats.techniques > 200, 'top-level techniques > 200');
 assert(stats.subtechniques > 400, 'sub-techniques > 400');
 assert(stats.groups > 100, 'groups > 100');
+assert(stats.data_components > 100, 'data_components > 100');
+assert(stats.data_sources === stats.data_components, 'data_sources aliases data_components for v19 stats compatibility');
 
 console.log('\n[4] Tactic ordering (Stealth + Defense Impairment in matrix order)');
 const tactics = listTactics();
@@ -119,6 +118,8 @@ console.log(`    total=${cov.total_techniques} covered=${cov.covered_techniques}
 assert(cov.total_techniques > 600, 'analyzeCoverage total_techniques > 600');
 assert(cov.by_tactic.stealth !== undefined, 'analyzeCoverage breakdown includes stealth');
 assert(cov.by_tactic['defense-impairment'] !== undefined, 'analyzeCoverage breakdown includes defense-impairment');
+const normalizedCov = analyzeCoverage(['T1059.001', 't1059.001', 'T9999']);
+assert(normalizedCov.covered_techniques === 1, 'analyzeCoverage counts only unique valid covered IDs');
 
 console.log('\n[12] Group gap analysis (APT29)');
 const gaps = findGroupGaps('G0016', sample);
@@ -131,14 +132,20 @@ assert(batch.length === 2, 'batch coverage returns 2 results');
 
 console.log('\n[13] Navigator layer generation');
 const layer = generateLayer(sample.map(id => ({ technique_id: id, score: 100 })), { name: 'smoke layer' });
-assert(layer.versions.attack === '19', 'layer.versions.attack === "19"');
+assert(isV19(layer.versions.attack), `layer.versions.attack is v19.x (got "${layer.versions.attack}")`);
 assert(layer.techniques.length === sample.length, 'layer technique count matches input');
+assert(layer.filters.platforms.includes('Windows'), 'enterprise layer platform filters include Windows');
+assert(!layer.filters.platforms.includes('Android'), 'enterprise layer platform filters exclude Mobile-only platforms');
 const covLayer = generateCoverageLayer(sample, { name: 'cov' });
 assert(covLayer.techniques.length === getAllTechniqueIds().length, 'coverage layer covers all technique ids');
+const normalizedCovLayer = generateCoverageLayer(['T1059.001', 't1059.001', 'T9999'], { name: 'normalized cov' });
+assert(normalizedCovLayer.description.startsWith('Coverage: 1/'), 'coverage layer description counts only unique valid covered IDs');
 const grpLayer = generateGroupLayer('G0016', { name: 'apt29' });
 assert(grpLayer.techniques.length === apt29Techs.length, 'group layer technique count matches APT29');
 const gapLayer = generateGapLayer(sample, apt29Techs, { name: 'gap' });
 assert(gapLayer.techniques.length === apt29Techs.length, 'gap layer technique count matches target');
+const dedupedGapLayer = generateGapLayer(['t1059.001'], ['T1059.001', 't1059.001'], { name: 'deduped gap' });
+assert(dedupedGapLayer.techniques.length === 1, 'gap layer deduplicates target technique IDs');
 
 console.log('\n[14] Common groups');
 const common = getCommonGroups();
@@ -146,7 +153,27 @@ assert(common.length === 20, 'getCommonGroups returns top 20');
 
 console.log('\n[15] Upgrade detection (after fresh v19 index)');
 assert(!needsIndexing(), 'needsIndexing() = false after index');
-assert(!needsUpgrade(), 'needsUpgrade() = false on fresh v19 index');
+assert(!needsUpgrade('enterprise-attack'), 'needsUpgrade() = false on fresh enterprise v19 index');
+
+console.log('\n[16] Non-enterprise domain sanity (mobile)');
+await parseAndIndexBundle('mobile-attack', false);
+const mobileStats = getStats();
+const mobileTactics = listTactics().map(tactic => tactic.shortname);
+console.log(`    mobile version=${mobileStats.version} tactics=${mobileStats.tactics} order=${mobileTactics.join(' -> ')}`);
+assert(mobileStats.domain === 'mobile-attack', 'mobile attack_domain metadata = "mobile-attack"');
+assert(isV19(mobileStats.version), `mobile attack_version metadata is v19.x (got "${mobileStats.version}")`);
+assert(mobileStats.tactics === 14, 'mobile tactics count = 14');
+assert(mobileTactics[0] === 'initial-access', 'mobile tactics use STIX matrix order');
+assert(mobileTactics.includes('defense-evasion'), 'mobile keeps defense-evasion tactic');
+assert(!needsUpgrade('mobile-attack'), 'needsUpgrade() = false on fresh mobile v19 index');
+const mobileLayer = generateCoverageLayer([getAllTechniqueIds()[0]], { name: 'mobile cov' });
+assert(mobileLayer.domain === 'mobile-attack', 'mobile layer domain = mobile-attack');
+assert(mobileLayer.filters.platforms.includes('Android'), 'mobile layer platform filters include Android');
+assert(!mobileLayer.filters.platforms.includes('Windows'), 'mobile layer platform filters exclude Enterprise-only platforms');
+
+console.log('\n[17] Restore enterprise index');
+await parseAndIndexBundle('enterprise-attack', false);
+assert(getMetadata('attack_domain') === 'enterprise-attack', 'restored enterprise index');
 
 if (process.exitCode === 1) {
   console.error('\n*** SMOKE TEST FAILED ***');

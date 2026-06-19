@@ -16,6 +16,7 @@ import {
   insertTechniqueMitigation,
   insertTechniqueDataComponent,
   getTechniqueCount,
+  getMetadata,
   populateDenormalizedTables,
 } from './db.js';
 import { getStixBundle, getAttackVersion } from './loader.js';
@@ -59,12 +60,40 @@ const TACTIC_ORDER: Record<string, number> = {
   'impact': 15,
 };
 
+function getTacticOrder(bundle: StixBundle): Map<string, number> {
+  const order = new Map<string, number>();
+
+  for (const matrix of bundle.objects) {
+    if (matrix.type !== 'x-mitre-matrix' || !matrix.tactic_refs?.length) continue;
+
+    matrix.tactic_refs.forEach((tacticRef, index) => {
+      if (!order.has(tacticRef)) {
+        order.set(tacticRef, index + 1);
+      }
+    });
+  }
+
+  return order;
+}
+
+function getMajorVersion(version: string | null): number | null {
+  if (!version) return null;
+
+  const matches = version.match(/\d+(?:\.\d+)?/g);
+  const lastVersionNumber = matches?.[matches.length - 1];
+  if (!lastVersionNumber) return null;
+
+  const major = Number.parseInt(lastVersionNumber.split('.')[0], 10);
+  return Number.isNaN(major) ? null : major;
+}
+
 export interface ParseResult {
   techniques: number;
   tactics: number;
   groups: number;
   software: number;
   mitigations: number;
+  data_components: number;
   data_sources: number;
   relationships: number;
 }
@@ -72,6 +101,7 @@ export interface ParseResult {
 export async function parseAndIndexBundle(domain: string = 'enterprise-attack', forceRefresh: boolean = false): Promise<ParseResult> {
   const bundle = await getStixBundle(domain, forceRefresh);
   const version = getAttackVersion(bundle);
+  const tacticOrder = getTacticOrder(bundle);
   
   // Clear and reinitialize DB
   recreateDb();
@@ -95,6 +125,7 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
   let groups = 0;
   let software = 0;
   let mitigations = 0;
+  let data_components = 0;
   let data_sources = 0;
   let relationships = 0;
   
@@ -156,7 +187,7 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
           shortname,
           description: obj.description || '',
           url: getAttackUrl(obj),
-          order: TACTIC_ORDER[shortname] || 99,
+          order: tacticOrder.get(obj.id) ?? TACTIC_ORDER[shortname] ?? 99,
         };
         
         insertTactic(tactic);
@@ -358,6 +389,7 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
       data_source_id: '',
     };
     insertDataComponent(dc);
+    data_components++;
   }
   
   // Build denormalized lookup tables for fast queries
@@ -369,6 +401,7 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
     groups,
     software,
     mitigations,
+    data_components,
     data_sources,
     relationships,
   };
@@ -378,12 +411,22 @@ export function needsIndexing(): boolean {
   return getTechniqueCount() === 0;
 }
 
-// v19 split Defense Evasion into Stealth + Defense Impairment.
-// If a previously-indexed DB lacks those tactic shortnames, force a rebuild.
-export function needsUpgrade(): boolean {
+// v19 split Enterprise Defense Evasion into Stealth + Defense Impairment.
+// Prefer version metadata; fall back to that enterprise split only for older/unknown indexes.
+export function needsUpgrade(domain: string = 'enterprise-attack'): boolean {
   const db = initDb();
   const tacticCount = (db.prepare('SELECT COUNT(*) as c FROM tactics').get() as { c: number }).c;
   if (tacticCount === 0) return false; // empty DB — handled by needsIndexing()
+
+  const majorVersion = getMajorVersion(getMetadata('attack_version'));
+  if (majorVersion !== null) {
+    return majorVersion < 19;
+  }
+
+  if (domain !== 'enterprise-attack') {
+    return false;
+  }
+
   const v19Tactics = db.prepare(
     "SELECT COUNT(*) as c FROM tactics WHERE shortname IN ('stealth', 'defense-impairment')"
   ).get() as { c: number };

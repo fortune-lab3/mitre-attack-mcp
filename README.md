@@ -141,9 +141,9 @@ LLM uses: analyze_coverage(covered_ids=["T1059.001", "T1059.003", "T1547.001", "
 
 Returns:
 {
-  "total_techniques": 625,
+  "total_techniques": 697,
   "covered_techniques": 4,
-  "coverage_percentage": 0.6,
+  "coverage_percentage": 1,
   "by_tactic": {
     "execution": { "total": 45, "covered": 2, "percentage": 4 },
     "persistence": { "total": 52, "covered": 2, "percentage": 4 },
@@ -194,7 +194,7 @@ Returns: Navigator layer showing green=covered, red=gaps
 
 ## 🔗 Using with Security Detections MCP
 
-**This MCP pairs perfectly with [security-detections-mcp](https://github.com/MHaggis/Security-Detections-MCP)** to create a complete threat detection workflow:
+**This MCP can be used side by side with [security-detections-mcp](https://github.com/MHaggis/Security-Detections-MCP)** to create a complete threat detection workflow:
 
 | MCP | Purpose |
 |-----|---------|
@@ -214,6 +214,8 @@ LLM workflow:
 
 Result: Full coverage analysis with visual Navigator layer
 ```
+
+Compatibility note: pass technique IDs (`Txxxx` / `Txxxx.xxx`) between the two MCPs for the most reliable v19 coverage analysis. Some detection-content sources and older Security Detections MCP outputs may still use ATT&CK v18 tactic names or Navigator layer versions; in v19, Enterprise `defense-evasion` is split into `stealth` and `defense-impairment`.
 
 ### Install Both Together
 
@@ -249,7 +251,7 @@ The layer JSON is compatible with [ATT&CK Navigator](https://mitre-attack.github
 ```json
 {
   "name": "My Detection Coverage",
-  "versions": { "attack": "19", "navigator": "5.1.0", "layer": "4.5" },
+  "versions": { "attack": "19.1", "navigator": "5.1.0", "layer": "4.5" },
   "domain": "enterprise-attack",
   "techniques": [
     { "techniqueID": "T1059.001", "score": 100, "color": "#31a354", "comment": "Covered" },
@@ -272,7 +274,7 @@ The ATT&CK index is stored at `~/.cache/mitre-attack-mcp/attack.sqlite`.
 - Caches for 7 days
 - Use `rebuild_index()` to force refresh
 
-## Stats (Enterprise ATT&CK v19)
+## Stats (Enterprise ATT&CK v19.x)
 
 | Type | Count |
 |------|-------|
@@ -283,9 +285,9 @@ The ATT&CK index is stored at `~/.cache/mitre-attack-mcp/attack.sqlite`.
 | Software | 821 |
 | Campaigns | 56 |
 | Mitigations | 44 |
-| Data Components | 106 |
+| Data Components | 109 |
 
-**v19 changes:** Defense Evasion has been split into two tactics — `Stealth` (TA0005) and `Defense Impairment` (TA0112). The MCP auto-detects pre-v19 indexes and rebuilds on next start.
+**v19 changes:** Defense Evasion has been split into two tactics — `Stealth` (TA0005) and `Defense Impairment` (TA0112). The MCP auto-detects pre-v19 indexes and rebuilds on next start. Counts above were verified against the live v19.1 Enterprise ATT&CK bundle. `get_stats()` returns `data_components`; the older `data_sources` field is kept as a compatibility alias to the same v19 count.
 
 ## Development
 

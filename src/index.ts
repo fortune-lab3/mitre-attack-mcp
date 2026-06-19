@@ -27,7 +27,7 @@ import {
   getAllTechniqueIds,
   getStats,
   getDbPath,
-  recreateDb,
+  getMetadata,
   fastGetTechniqueIdsByTactic,
   fastGetTechniqueIdsByPlatform,
   quickCoverageCheck,
@@ -56,11 +56,15 @@ async function autoIndex(): Promise<void> {
   initDb();
 
   const empty = needsIndexing();
-  const stale = !empty && needsUpgrade();
+  const stale = !empty && needsUpgrade(ATTACK_DOMAIN);
+  const indexedDomain = empty ? null : getMetadata('attack_domain');
+  const wrongDomain = !empty && indexedDomain !== ATTACK_DOMAIN;
 
-  if (empty || stale) {
+  if (empty || stale || wrongDomain) {
     if (stale) {
-      console.error('[mitre-attack-mcp] Pre-v19 index detected — rebuilding for v19 (Stealth + Defense Impairment split)...');
+      console.error('[mitre-attack-mcp] Pre-v19 index detected — rebuilding for ATT&CK v19 data...');
+    } else if (wrongDomain) {
+      console.error(`[mitre-attack-mcp] Indexed domain is ${indexedDomain || 'unknown'}; rebuilding for ${ATTACK_DOMAIN}...`);
     } else {
       console.error(`[mitre-attack-mcp] Auto-indexing ${ATTACK_DOMAIN}...`);
     }
@@ -73,7 +77,7 @@ async function autoIndex(): Promise<void> {
 const server = new Server(
   {
     name: 'mitre-attack-mcp',
-    version: '1.0.0',
+    version: '1.0.1',
   },
   {
     capabilities: {
@@ -780,7 +784,6 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       
       case 'rebuild_index': {
         console.error('[mitre-attack-mcp] Rebuilding index...');
-        recreateDb();
         const result = await parseAndIndexBundle(ATTACK_DOMAIN, true);
         return {
           content: [{
