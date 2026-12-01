@@ -515,15 +515,23 @@ export function getTechniqueById(id: string): Technique | null {
 
 export function searchTechniques(query: string, limit: number = 50): Technique[] {
   const database = initDb();
+  const words = query.trim()
+    .replace(/["\-\(\)]/g, '')
+    .split(/\s+/)
+    .filter(w => w.length > 0);
+  if (words.length === 0) return [];
+
+  const ftsQuery = words.join(' OR ');
+  
   const rows = database.prepare(`
-    SELECT t.* FROM techniques t
+    SELECT t.*, bm25(techniques_fts) AS score FROM techniques t
     JOIN techniques_fts fts ON t.rowid = fts.rowid
     WHERE techniques_fts MATCH ?
-    ORDER BY rank
+    ORDER BY score
     LIMIT ?
-  `).all(query, limit) as Record<string, unknown>[];
+  `).all(ftsQuery, limit * 3) as Record<string, unknown>[];
   
-  return rows.map(rowToTechnique);
+  return rows.slice(0, limit).map(rowToTechnique);
 }
 
 export function listTechniques(limit: number = 100, offset: number = 0): Technique[] {
@@ -586,12 +594,27 @@ export function getGroupById(id: string): Group | null {
 
 export function searchGroups(query: string, limit: number = 50): Group[] {
   const database = initDb();
+  const words = query.trim().split(/\s+/).filter(w => w.length > 0);
+  if (words.length === 0) return [];
+
+  const scoreParts = words.map(() =>
+    `(CASE WHEN name LIKE ? THEN 2 ELSE 0 END +
+      CASE WHEN aliases LIKE ? THEN 1 ELSE 0 END +
+      CASE WHEN description LIKE ? THEN 1 ELSE 0 END)`
+  ).join(' + ');
+  
+  const params = words.flatMap(w => [`%${w}%`, `%${w}%`, `%${w}%`]);
+  const minScore = words.length >= 3 ? Math.ceil(words.length / 2) : 1;
+
   const rows = database.prepare(`
-    SELECT * FROM groups 
-    WHERE (name LIKE ? OR aliases LIKE ? OR description LIKE ?)
-    AND deprecated = 0 AND revoked = 0
-    ORDER BY name LIMIT ?
-  `).all(`%${query}%`, `%${query}%`, `%${query}%`, limit) as Record<string, unknown>[];
+    SELECT *, (${scoreParts}) AS match_score
+    FROM groups
+    WHERE deprecated = 0 AND revoked = 0
+      AND (${scoreParts}) >= ?
+    ORDER BY match_score DESC, name ASC
+    LIMIT ?
+  `).all(...params, ...params, minScore, limit) as Record<string, unknown>[];
+  
   return rows.map(rowToGroup);
 }
 
@@ -627,12 +650,27 @@ export function getSoftwareById(id: string): Software | null {
 
 export function searchSoftware(query: string, limit: number = 50): Software[] {
   const database = initDb();
+  const words = query.trim().split(/\s+/).filter(w => w.length > 0);
+  if (words.length === 0) return [];
+
+  const scoreParts = words.map(() =>
+    `(CASE WHEN name LIKE ? THEN 2 ELSE 0 END +
+      CASE WHEN aliases LIKE ? THEN 1 ELSE 0 END +
+      CASE WHEN description LIKE ? THEN 1 ELSE 0 END)`
+  ).join(' + ');
+
+  const params = words.flatMap(w => [`%${w}%`, `%${w}%`, `%${w}%`]);
+  const minScore = words.length >= 3 ? Math.ceil(words.length / 2) : 1;
+
   const rows = database.prepare(`
-    SELECT * FROM software 
-    WHERE (name LIKE ? OR aliases LIKE ? OR description LIKE ?)
-    AND deprecated = 0 AND revoked = 0
-    ORDER BY name LIMIT ?
-  `).all(`%${query}%`, `%${query}%`, `%${query}%`, limit) as Record<string, unknown>[];
+    SELECT *, (${scoreParts}) AS match_score
+    FROM software
+    WHERE deprecated = 0 AND revoked = 0
+      AND (${scoreParts}) >= ?
+    ORDER BY match_score DESC, name ASC
+    LIMIT ?
+  `).all(...params, ...params, minScore, limit) as Record<string, unknown>[];
+
   return rows.map(rowToSoftware);
 }
 
