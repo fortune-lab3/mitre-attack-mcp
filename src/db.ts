@@ -524,14 +524,20 @@ export function searchTechniques(query: string, limit: number = 50): Technique[]
   const ftsQuery = words.join(' OR ');
   
   const rows = database.prepare(`
-    SELECT t.*, bm25(techniques_fts) AS score FROM techniques t
+    SELECT t.*, bm25(techniques_fts, 0, 10.0, 1.0, 0.5) AS score FROM techniques t
     JOIN techniques_fts fts ON t.rowid = fts.rowid
     WHERE techniques_fts MATCH ?
-    ORDER BY score
+    ORDER BY
+      CASE
+        WHEN lower(replace(t.name, '-', ' ')) = lower(?) THEN 0
+        WHEN lower(replace(t.name, '-', ' ')) LIKE '%' || lower(?) || '%' THEN 1
+        ELSE 2
+      END,
+    score
     LIMIT ?
-  `).all(ftsQuery, limit * 3) as Record<string, unknown>[];
+  `).all(ftsQuery, query.trim(), query.trim(), limit);
   
-  return rows.slice(0, limit).map(rowToTechnique);
+  return rows.map(rowToTechnique);
 }
 
 export function listTechniques(limit: number = 100, offset: number = 0): Technique[] {
