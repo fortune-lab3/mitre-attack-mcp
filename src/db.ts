@@ -537,7 +537,7 @@ export function searchTechniques(query: string, limit: number = 50): Technique[]
     LIMIT ?
   `).all(ftsQuery, query.trim(), query.trim(), limit);
   
-  return rows.map(rowToTechnique);
+  return rows.map(row => rowToTechnique(row as Record<string, unknown>));
 }
 
 export function listTechniques(limit: number = 100, offset: number = 0): Technique[] {
