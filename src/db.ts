@@ -386,22 +386,6 @@ export function insertTechniqueMitigation(techniqueId: string, mitigationId: str
     .run(techniqueId, mitigationId);
 }
 
-export function appendTechniqueDetection(techniqueId: string, detectionText: string): void {
-  const database = initDb();
-  const row = database.prepare('SELECT rowid, id, name, description, detection FROM techniques WHERE id = ?')
-    .get(techniqueId) as { rowid: number; id: string; name: string; description: string; detection: string | null } | undefined;
-  if (!row || !detectionText) return;
-  const existing = row.detection || '';
-  if (existing.includes(detectionText)) return;
-  const updated = existing ? `${existing}\n\n${detectionText}` : detectionText;
-  // Keep the external-content FTS5 index synchronized with the updated row.
-  database.prepare(`INSERT INTO techniques_fts(techniques_fts, rowid, id, name, description, detection) VALUES ('delete', ?, ?, ?, ?, ?)` )
-    .run(row.rowid, row.id, row.name, row.description, existing);
-  database.prepare('UPDATE techniques SET detection = ? WHERE id = ?').run(updated, techniqueId);
-  database.prepare('INSERT INTO techniques_fts(rowid, id, name, description, detection) VALUES (?, ?, ?, ?, ?)')
-    .run(row.rowid, row.id, row.name, row.description, updated);
-}
-
 export function insertTechniqueDataComponent(techniqueId: string, componentId: string): void {
   const database = initDb();
   database.prepare('INSERT OR IGNORE INTO technique_data_components (technique_id, data_component_id) VALUES (?, ?)')
@@ -525,15 +509,7 @@ export function getTechniqueById(id: string): Technique | null {
     WHERE tm.technique_id = ?
   `).all(technique.id) as { id: string }[];
   technique.mitigations = mitigations.map(m => m.id);
-
-  // v19+: expose linked Data Components through the legacy technique field too.
-  const dataComponents = database.prepare(`
-    SELECT DISTINCT dc.name FROM data_components dc
-    JOIN technique_data_components tdc ON dc.id = tdc.data_component_id
-    WHERE tdc.technique_id = ? ORDER BY dc.name
-  `).all(technique.id) as { name: string }[];
-  technique.data_sources = dataComponents.map(component => component.name);
-
+  
   return technique;
 }
 
@@ -571,7 +547,7 @@ export function listTechniquesByTactic(tacticShortname: string, limit: number = 
     SELECT t.* FROM techniques t
     JOIN technique_tactics tt ON t.id = tt.technique_id
     JOIN tactics tac ON tac.id = tt.tactic_id
-    WHERE lower(tac.shortname) = lower(?) AND t.deprecated = 0 AND t.revoked = 0
+    WHERE tac.shortname = ? AND t.deprecated = 0 AND t.revoked = 0
     ORDER BY t.id
     LIMIT ?
   `).all(tacticShortname, limit) as Record<string, unknown>[];
@@ -701,18 +677,11 @@ export function searchSoftware(query: string, limit: number = 50): Software[] {
 export function getMitigationsForTechnique(techniqueId: string): Mitigation[] {
   const database = initDb();
   const rows = database.prepare(`
-    SELECT m.*,
-      (SELECT json_group_array(DISTINCT tm2.technique_id)
-       FROM technique_mitigations tm2
-       WHERE tm2.mitigation_id = m.id) AS techniques_json
-    FROM mitigations m
+    SELECT m.* FROM mitigations m
     JOIN technique_mitigations tm ON m.id = tm.mitigation_id
     WHERE tm.technique_id = ?
   `).all(techniqueId) as Record<string, unknown>[];
-  return rows.map(row => ({
-    ...rowToMitigation(row),
-    techniques: row.techniques_json ? JSON.parse(row.techniques_json as string) as string[] : [],
-  }));
+  return rows.map(rowToMitigation);
 }
 
 export function getDataSourcesForTechnique(techniqueId: string): DataSource[] {
@@ -751,6 +720,7 @@ export function getStats(): AttackStats {
   const software = (database.prepare('SELECT COUNT(*) as count FROM software WHERE deprecated = 0 AND revoked = 0').get() as { count: number }).count;
   const mitigations = (database.prepare('SELECT COUNT(*) as count FROM mitigations WHERE deprecated = 0').get() as { count: number }).count;
   const data_components = (database.prepare('SELECT COUNT(*) as count FROM data_components').get() as { count: number }).count;
+  const data_sources = (database.prepare('SELECT COUNT(*) as count FROM data_sources').get() as { count: number }).count;
   
   // By tactic
   const tacticRows = database.prepare(`
@@ -790,7 +760,7 @@ export function getStats(): AttackStats {
     software,
     mitigations,
     data_components,
-    data_sources: data_components,
+    data_sources,
     by_tactic,
     by_platform,
   };
@@ -983,7 +953,7 @@ export function populateDenormalizedTables(): void {
 // Get technique IDs by tactic (instant - uses index)
 export function fastGetTechniqueIdsByTactic(tactic: string): string[] {
   const database = initDb();
-  const rows = database.prepare('SELECT technique_id FROM technique_tactic_map WHERE lower(tactic_shortname) = lower(?)')
+  const rows = database.prepare('SELECT technique_id FROM technique_tactic_map WHERE tactic_shortname = ?')
     .all(tactic) as { technique_id: string }[];
   return rows.map(r => r.technique_id);
 }
@@ -1059,7 +1029,7 @@ export function fastAnalyzeCoverage(coveredIds: string[]): FastCoverageResult {
   const tacticStats = database.prepare('SELECT tactic_shortname as tactic, technique_count as total FROM tactic_stats').all() as { tactic: string; total: number }[];
   
   const by_tactic = tacticStats.map(ts => {
-    const tacticTechs = database.prepare('SELECT technique_id FROM technique_tactic_map WHERE lower(tactic_shortname) = lower(?)')
+    const tacticTechs = database.prepare('SELECT technique_id FROM technique_tactic_map WHERE tactic_shortname = ?')
       .all(ts.tactic) as { technique_id: string }[];
     const tacticCovered = tacticTechs.filter(t => coveredSet.has(t.technique_id.toUpperCase())).length;
     return {
