@@ -117,6 +117,7 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
   const tacticShortnameToId = new Map<string, string>();
   const pendingTechniqueTactics: Array<{ techniqueId: string; tacticShortname: string }> = [];
   const dataComponentStixToId = new Map<string, string>();
+  const dataComponentDataSource = new Map<string, string>();
   // v19+ detection model chain: strategy --analytic_refs--> analytic --log_source_refs--> data component
   const detectionStrategyAnalytics = new Map<string, string[]>();
   const analyticDataComponents = new Map<string, string[]>();
@@ -294,10 +295,13 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
       }
       
       case 'x-mitre-data-component': {
-        // Data components reference their parent data source
+        // Data components are linked to their parent data source by STIX ID.
         const dcId = getAttackId(obj) || obj.id;
         dataComponentStixToId.set(obj.id, dcId);
-        // Inserted in the resolution pass below (parent data source resolved there)
+        const dataSourceRef = obj.x_mitre_data_source_ref;
+        if (typeof dataSourceRef === 'string' && dataSourceRef) {
+          dataComponentDataSource.set(obj.id, dataSourceRef);
+        }
         break;
       }
 
@@ -389,8 +393,8 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
     }
   }
 
-  // Insert data components. v19 makes them top-level (no parent data-source link),
-  // so we just persist their identifying fields and reuse them via the strategy/analytic chain.
+  // Insert data components after all data-source IDs have been indexed, so the
+  // x_mitre_data_source_ref can be resolved regardless of STIX object ordering.
   for (const obj of bundle.objects) {
     if (obj.type !== 'x-mitre-data-component') continue;
 
@@ -400,7 +404,11 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
       stix_id: obj.id,
       name: obj.name || '',
       description: obj.description || '',
-      data_source_id: '',
+      data_source_id: (() => {
+        const sourceRef = dataComponentDataSource.get(obj.id);
+        if (!sourceRef) return '';
+        return stixIdToAttackId.get(sourceRef) || sourceRef;
+      })(),
     };
     insertDataComponent(dc);
     data_components++;
