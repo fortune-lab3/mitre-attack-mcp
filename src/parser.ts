@@ -15,7 +15,6 @@ import {
   insertSoftwareTechnique,
   insertTechniqueMitigation,
   insertTechniqueDataComponent,
-  appendTechniqueDetection,
   getTechniqueCount,
   getMetadata,
   populateDenormalizedTables,
@@ -115,15 +114,12 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
   
   // Maps for relationship resolution
   const stixIdToAttackId = new Map<string, string>();
-  const stixIdToType = new Map<string, string>();
   const tacticShortnameToId = new Map<string, string>();
   const pendingTechniqueTactics: Array<{ techniqueId: string; tacticShortname: string }> = [];
   const dataComponentStixToId = new Map<string, string>();
   // v19+ detection model chain: strategy --analytic_refs--> analytic --log_source_refs--> data component
   const detectionStrategyAnalytics = new Map<string, string[]>();
   const analyticDataComponents = new Map<string, string[]>();
-  const analyticDescriptions = new Map<string, string>();
-  const detectionStrategyDescriptions = new Map<string, string>();
   
   let techniques = 0;
   let tactics = 0;
@@ -137,7 +133,6 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
   // First pass: index all objects and build maps
   for (const obj of bundle.objects) {
     const attackId = getAttackId(obj);
-    stixIdToType.set(obj.id, obj.type);
     if (attackId) {
       stixIdToAttackId.set(obj.id, attackId);
     }
@@ -169,16 +164,19 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
         insertTechnique(technique);
         techniques++;
         
-        // Handle technique-tactic mappings from kill chain phases
-        if (obj.kill_chain_phases) {
-          for (const phase of obj.kill_chain_phases) {
-            // ATT&CK domains use names such as mitre-attack, mitre-mobile-attack,
-            // and mitre-ics-attack. Do not require one exact domain spelling.
-            const chain = (phase.kill_chain_name || '').toLowerCase();
-            if (chain === 'mitre-attack' || /^mitre-.+-attack$/.test(chain)) {
-              const tacticShortname = (phase.phase_name || '').trim().toLowerCase();
-              if (tacticShortname) pendingTechniqueTactics.push({ techniqueId: attackId, tacticShortname });
-            }
+        // Collect tactic shortnames first; resolve after all tactic objects are indexed.
+        // Accept the Enterprise ATT&CK kill-chain spelling and normalize phase names.
+        for (const phase of obj.kill_chain_phases || []) {
+          const killChainName = (phase.kill_chain_name || '').trim().toLowerCase();
+          if (!/^mitre-(?:enterprise-)?attack$/.test(killChainName)) continue;
+
+          const tacticShortname = (phase.phase_name || '')
+            .trim()
+            .toLowerCase()
+            .replace(/_/g, '-')
+            .replace(/\s+/g, '-');
+          if (tacticShortname) {
+            pendingTechniqueTactics.push({ techniqueId: attackId, tacticShortname });
           }
         }
         break;
@@ -202,7 +200,12 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
         tactics++;
         
         // Store for relationship resolution
-        if (shortname) tacticShortnameToId.set(shortname.trim().toLowerCase(), attackId);
+        if (shortname) {
+          tacticShortnameToId.set(
+            shortname.trim().toLowerCase().replace(/_/g, '-').replace(/\s+/g, '-'),
+            attackId
+          );
+        }
         break;
       }
       
@@ -299,9 +302,10 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
       }
 
       case 'x-mitre-detection-strategy': {
-        // v19+: Detection Strategy -> Analytics -> Data Components.
-        if (obj.x_mitre_analytic_refs?.length) detectionStrategyAnalytics.set(obj.id, obj.x_mitre_analytic_refs);
-        if (obj.description || obj.name) detectionStrategyDescriptions.set(obj.id, obj.description || obj.name || '');
+        // v19: detection strategies bridge techniques to analytics
+        if (obj.x_mitre_analytic_refs?.length) {
+          detectionStrategyAnalytics.set(obj.id, obj.x_mitre_analytic_refs);
+        }
         break;
       }
 
@@ -313,7 +317,6 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
             .filter((r): r is string => !!r);
           if (dcRefs.length) analyticDataComponents.set(obj.id, dcRefs);
         }
-        if (obj.description || obj.name) analyticDescriptions.set(obj.id, obj.description || obj.name || '');
         break;
       }
     }
@@ -342,52 +345,50 @@ export async function parseAndIndexBundle(domain: string = 'enterprise-attack', 
         
       case 'mitigates':
         // Mitigation mitigates Technique
-        // Resolve by STIX object types, not external-ID prefixes alone. This
-        // also tolerates relationship direction differences in source bundles.
-        if (stixIdToType.get(obj.source_ref || '') === 'course-of-action' && stixIdToType.get(obj.target_ref || '') === 'attack-pattern') {
+        if (sourceId?.startsWith('M') && targetId?.startsWith('T')) {
           insertTechniqueMitigation(targetId, sourceId);
-          relationships++;
-        } else if (stixIdToType.get(obj.target_ref || '') === 'course-of-action' && stixIdToType.get(obj.source_ref || '') === 'attack-pattern') {
-          insertTechniqueMitigation(sourceId, targetId);
           relationships++;
         }
         break;
         
       case 'detects': {
-        // v19: detection-strategy --detects--> technique
-        // Walk strategy -> analytic_refs -> data_component_refs to attribute components
+        // Current model: Detection Strategy -> Analytics -> Data Components.
+        // Older bundles may still contain Data Component --detects--> Technique.
         const sourceRef = obj.source_ref || '';
         if (!targetId?.startsWith('T')) break;
-        if (!sourceRef.startsWith('x-mitre-detection-strategy--')) break;
 
-        const analyticRefs = detectionStrategyAnalytics.get(sourceRef) || [];
-        const detectionText: string[] = [];
-        const strategyText = detectionStrategyDescriptions.get(sourceRef);
-        if (strategyText) detectionText.push(strategyText);
-        for (const analyticStixId of analyticRefs) {
-          const analyticText = analyticDescriptions.get(analyticStixId);
-          if (analyticText) detectionText.push(analyticText);
-          const dcRefs = analyticDataComponents.get(analyticStixId) || [];
-          for (const dcStixId of dcRefs) {
-            const componentId = dataComponentStixToId.get(dcStixId);
-            if (componentId) {
-              insertTechniqueDataComponent(targetId, componentId);
-              relationships++;
+        if (sourceRef.startsWith('x-mitre-detection-strategy--')) {
+          const analyticRefs = detectionStrategyAnalytics.get(sourceRef) || [];
+          for (const analyticStixId of analyticRefs) {
+            const dcRefs = analyticDataComponents.get(analyticStixId) || [];
+            for (const dcStixId of dcRefs) {
+              const componentId = dataComponentStixToId.get(dcStixId);
+              if (componentId) {
+                insertTechniqueDataComponent(targetId, componentId);
+                relationships++;
+              }
             }
           }
+        } else if (sourceRef.startsWith('x-mitre-data-component--')) {
+          const componentId = dataComponentStixToId.get(sourceRef);
+          if (componentId) {
+            insertTechniqueDataComponent(targetId, componentId);
+            relationships++;
+          }
         }
-        if (detectionText.length) appendTechniqueDetection(targetId, [...new Set(detectionText)].join('\n\n'));
         break;
       }
     }
   }
   
-  // Third pass: resolve technique-tactic relationships
+  // Resolve technique-tactic relationships after all tactic objects are indexed.
   for (const { techniqueId, tacticShortname } of pendingTechniqueTactics) {
     const tacticId = tacticShortnameToId.get(tacticShortname);
-    if (tacticId) insertTechniqueTactic(techniqueId, tacticId);
+    if (tacticId) {
+      insertTechniqueTactic(techniqueId, tacticId);
+    }
   }
-  
+
   // Insert data components. v19 makes them top-level (no parent data-source link),
   // so we just persist their identifying fields and reuse them via the strategy/analytic chain.
   for (const obj of bundle.objects) {
